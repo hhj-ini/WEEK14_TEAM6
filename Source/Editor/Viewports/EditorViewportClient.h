@@ -10,6 +10,7 @@
 #include "Render/SceneRenderData.h"
 #include "Render/SceneRenderOptions.h"
 #include "Render/Texture2D.h"
+#include "Landscape/LandscapePicking.h"
 
 #include <functional>
 
@@ -21,6 +22,8 @@ class FRenderer;
 struct FBoxSphereBounds;
 struct FScenePassCallbacks;
 
+struct FHitResult;
+struct FRay;
 
 // 뷰포트 투영 타입
 enum class ELevelViewportType
@@ -46,6 +49,7 @@ enum class EViewportMode
 	LightCulling,
 	Cascade,
 	Unlit,      // 이 뷰포트만 라이팅 없이 베이스 컬러로 그린다.
+	LandscapeLOD,   // 지형 컴포넌트를 LOD마다 다른 색으로 칠한다 (UE 랜드스케이프 LOD 뷰 모드). editor.ini에 번호로 저장되므로 끝에 둔다
 	Count
 };
 
@@ -123,6 +127,8 @@ public:
 	// 카메라 전방 벡터
 	FVector GetViewForward() const;
 	void FocusOnBounds(const FBoxSphereBounds& Bounds, bool bSmooth = false);
+	// 지형 위 한 점이 화면 중앙에 오도록 카메라를 부드럽게 옮긴다. 보는 방향은 유지한다
+	void FocusOnTerrainPoint(const FTerrainHit& Hit);
 
 	// 씬 뷰 생성
 	FSceneView CalcSceneView(const FRect& InViewRect) const;
@@ -165,6 +171,7 @@ public:
 	bool IsWorldNormal() const { return ViewportMode == EViewportMode::WorldNormal; }
 	bool IsLightCulling() const { return ViewportMode == EViewportMode::LightCulling; }
 	bool IsCascade() const { return ViewportMode == EViewportMode::Cascade; }
+	bool IsLandscapeLOD() const { return ViewportMode == EViewportMode::LandscapeLOD; }
 	EViewportMode GetViewportMode() const { return ViewportMode; }
 	void SetViewportMode(const EViewportMode InViewportMode) { ViewportMode = InViewportMode; }
 	float GetMaxRange() const { return MaxRange; }
@@ -172,6 +179,13 @@ public:
 
 	// 타깃 크기 변경
 	void Resize(uint32 InWidth, uint32 InHeight);
+
+	// 터레인 피킹
+	// 좌클릭으로 피킹한 지형
+	// Landscape 포인터는 액터가 지워지면 댕글링이 되므로 표시할 때 역참조하지 않는다.
+	bool HasTerrainPick() const { return bHasTerrainPick; }
+	const FTerrainHit& GetLastTerrainPick() const { return LastTerrainPick; }
+	void ClearTerrainPick() { bHasTerrainPick = false; }
 
 protected:
 	// 프리뷰 장면은 클라이언트보다 오래 살아 있어야 합니다.
@@ -204,10 +218,19 @@ protected:
 	FRotator ViewRotation = FRotator(0.0f, 0.0f, 0.0f);
 	float ViewFOV = 60.0f;
 	float AspectRatio = 1.777778f;
-	float NearClip = 0.1f;
+	float NearClip = 10.0f;   // cm. 0.1이면 8km 지형에서 깊이 정밀도가 모자라 먼 산이 깜빡인다
 	float FarClip = 10000.0f;
 	float OrthoWidth = 10.0f;
 	float MaxRange = 50.0f;
 	// 뷰포트마다 따로 둔다. bOverride_가 켜진 값만 기본값 위에 얹힌다
 	FPostProcessSettings ViewPostProcessSettings;
+
+	// 터레인 피킹
+	bool bHasTerrainPick = false;
+	FTerrainHit LastTerrainPick;
+
+	// 피킹 후 해당 좌표로 이동
+	// 피킹 결과: 같은 레이로 액터와 지형을 찍어 더 가까운 쪽
+	enum class EViewportPickResult : uint8 { None, Actor, Terrain };
+	EViewportPickResult PickActorOrTerrain(const FRay& Ray, FHitResult& OutActorHit, FTerrainHit& OutTerrainHit) const;
 };

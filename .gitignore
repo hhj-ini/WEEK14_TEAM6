@@ -472,6 +472,11 @@ Tools/SnowMountain/build_snow_mountain.py
 /Intermediate/
 /Saved/
 
-# Bundled PhysX / NvCloth SDK binaries. The [Dd]ebug/ and [Rr]elease/ rules above would otherwise hide lib/x64/<config>/.
+# Bundled PhysX / NvCloth / RecastNavigation SDK binaries. The [Dd]ebug/ and [Rr]elease/ rules above would otherwise hide lib/x64/<config>/.
 !/Source/ThirdParty/PhysX/4.1/lib/**
 !/Source/ThirdParty/NvCloth/1.1.6/lib/**
+!/Source/ThirdParty/RecastNavigation/1.6.0/lib/**
+!Source/ThirdParty/FBX/lib/**
+
+# 지형 데이터 도구 (로컬 전용): 스크립트, VWorld API 키, 내려받은 원본 데이터
+Setup/Tools/

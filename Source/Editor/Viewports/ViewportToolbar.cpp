@@ -19,8 +19,12 @@
 #include "GameFramework/Actor/MonsterTruckPawn.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/Actor/KurisuCharacter.h"
+#include "Landscape/LandscapeActor.h"
+#include "NavigationSystem/NavMeshBoundsVolume.h"
 #include "Core/StatOverlay.h"
 #include "Core/Stats/LightweightStats.h"
+#include "GameFramework/PlayerStart.h"
+#include "GameFramework/LevelTransitionVolume.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -33,8 +37,8 @@ namespace
     static_assert(IM_ARRAYSIZE(ProjectionLabels) == static_cast<int>(ELevelViewportType::Count));
 
     // EViewportMode 순서와 같다. Solid는 UE 이름인 Lit으로 보여 준다.
-    const char* ViewModeLabels[] = { "Lit", "Wireframe", "Scene Depth", "World Normal", "Light Culling", "Cascade", "Unlit" };
-    const char* ViewModeIcons[] = { "Lit", "Wireframe", "BufferVisualization", "BufferVisualization", "LightCulling", "Cascade", "Unlit" };
+    const char* ViewModeLabels[] = { "Lit", "Wireframe", "Scene Depth", "World Normal", "Light Culling", "Cascade", "Unlit", "Landscape LOD" };
+    const char* ViewModeIcons[] = { "Lit", "Wireframe", "BufferVisualization", "BufferVisualization", "LightCulling", "Cascade", "Unlit", "Cascade" };
     static_assert(IM_ARRAYSIZE(ViewModeLabels) == static_cast<int>(EViewportMode::Count));
 
     // ELayoutMode 순서와 같다.
@@ -431,6 +435,7 @@ void FViewportsPanel::DrawViewModeMenu(FEditorViewportClient& Client)
     SectionHeader("Debug");
     Item(EViewportMode::LightCulling);
     Item(EViewportMode::Cascade);
+    Item(EViewportMode::LandscapeLOD);
 
     if (EditorSettings && Current == EViewportMode::SceneDepth)
     {
@@ -499,6 +504,8 @@ void FViewportsPanel::DrawSpawnMenu(FEditorViewportClient& Client)
     };
     ImGui::SeparatorText("Basic");
     Spawn("Camera", ACameraActor::StaticClass());
+    Spawn("Player Start", APlayerStart::StaticClass());
+    Spawn("Level Transition Volume", ALevelTransitionVolume::StaticClass());
     Spawn("Character", ACharacter::StaticClass());
     Spawn("Kurisu Character", AKurisuCharacter::StaticClass());
     Spawn("Monster Truck", AMonsterTruckPawn::StaticClass());
@@ -515,6 +522,10 @@ void FViewportsPanel::DrawSpawnMenu(FEditorViewportClient& Client)
     Spawn("Decal", ADecalActor::StaticClass());
     Spawn("Height Fog", AExponentialHeightFogActor::StaticClass());
     Spawn("Particle System", AParticleSystemActor::StaticClass());
+    ImGui::SeparatorText("Terrain");
+    Spawn("Landscape", ALandscapeActor::StaticClass());
+    ImGui::SeparatorText("Volumes");
+    Spawn("Nav Mesh Bounds Volume", ANavMeshBoundsVolume::StaticClass());
     ImGui::EndDisabled();
     if (World) ImGui::TextDisabled("%d actors", World->GetActorNum());
 }

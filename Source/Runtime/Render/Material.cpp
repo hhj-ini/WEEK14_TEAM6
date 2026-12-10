@@ -6,6 +6,7 @@
 
 #include "Asset/AssetManager.h"
 #include "UObject/UObjectGlobals.h"
+#include "UObject/UObjectHash.h"
 #include "Serialization/TypeSerializer.h"
 #include "Serialization/MathSerialization.h"
 
@@ -123,6 +124,9 @@ void UMaterial::CopyPropertiesFrom(const UMaterial& Source)
 	Shininess = Source.Shininess;
 	UVScrollSpeed = Source.UVScrollSpeed;
 	bFlipNormalY = Source.bFlipNormalY;
+
+	bUseTerrainSplat = Source.bUseTerrainSplat;
+	TerrainTileScale = Source.TerrainTileScale;
 }
 
 void UMaterial::SyncLegacyStates()
@@ -184,14 +188,14 @@ void UMaterial::SetTexture(int32 Slot, UTexture2D* Texture)
 	Textures[Slot] = Texture;
 }
 
-UMaterial* UMaterial::CreateInstance(const UMaterial* Source)
+UMaterial* UMaterial::CreateInstance(const UMaterial* Source, UObject* Outer)
 {
 	if (Source == nullptr)
 	{
 		return nullptr;
 	}
 
-	UMaterial* Instance = NewObject<UMaterial>();
+	UMaterial* Instance = NewObject<UMaterial>(Outer);   // Outer = 지울 주인. 없으면 아무도 지우지 않는다
 	Instance->CopyPropertiesFrom(*Source);
 
 	// ParamBuffer는 TUniquePtr라 복사할 수 없다.
@@ -202,9 +206,23 @@ UMaterial* UMaterial::CreateInstance(const UMaterial* Source)
 	}
 
 	Instance->bIsInstance = true;
-	Instance->Parent = Source;
+	// 원본이 인스턴스면 그 기준 에셋을 가리킨다. 인스턴스는 주인이 지울 수 있어 그대로 가리키면 끊긴 포인터가 된다.
+	// Parent는 저장할 때 기준 에셋을 찾는 데만 쓰이므로 결과는 같다
+	const UMaterial* BaseAsset = Source->GetBaseAsset();
+	Instance->Parent = BaseAsset ? BaseAsset : Source;
 
 	return Instance;
+}
+
+void UMaterial::DestroyOwnedInstance(UMaterial*& Material, const UObject* Owner)
+{
+	// 엔진 종료 스윕이 먼저 지웠을 수 있어 살아 있는지부터 본다 (지운 주소를 역참조하지 않는다)
+	if (Material && Owner && IsObjectAlive(Material, UMaterial::StaticClass())
+		&& Material->bIsInstance && Material->GetOuter() == Owner)
+	{
+		delete Material;
+	}
+	Material = nullptr;
 }
 
 const UMaterial* UMaterial::GetBaseAsset() const
@@ -219,7 +237,7 @@ const UMaterial* UMaterial::GetBaseAsset() const
 	return nullptr;
 }
 
-void UMaterial::SerializeMaterialReference(FStructuredArchive::FSlot Slot, UMaterial*& Material)
+void UMaterial::SerializeMaterialReference(FStructuredArchive::FSlot Slot, UMaterial*& Material, UObject* Outer)
 {
 	FArchive& Ar = Slot.GetUnderlyingArchive();
 	FStructuredArchive::FRecord Record = Slot.EnterRecord();
@@ -264,7 +282,7 @@ void UMaterial::SerializeMaterialReference(FStructuredArchive::FSlot Slot, UMate
 			KRS_LOG(Warning, "Load: base material '{}' not found, using DefaultMaterial", BasePath);
 			Base = UAssetManager::GetAssetByPath<UMaterial>("DefaultMaterial");
 		}
-		Material = CreateInstance(Base);   // 먼저 만들고
+		Material = CreateInstance(Base, Outer);   // 먼저 만들고
 	}
 
 	if (Material)
@@ -321,6 +339,17 @@ void UMaterial::Serialize(FStructuredArchive::FRecord Record)
 	if (TOptional<FStructuredArchive::FSlot> ClipSlot = Record.TryEnterField("OpacityMaskClipValue", true))
 	{
 		ClipSlot.GetValue() << OpacityMaskClipValue;
+	}
+
+	// 지형 Splat 설정. 지형 머티리얼일 때만 저장하고, 키가 없는 옛 .mat은 기본값을 유지한다.
+	if (TOptional<FStructuredArchive::FSlot> TerrainSplatSlot = Record.TryEnterField("TerrainSplat", bUseTerrainSplat))
+	{
+		TerrainSplatSlot.GetValue() << bUseTerrainSplat;
+	}
+
+	if (TOptional<FStructuredArchive::FSlot> TileScaleSlot = Record.TryEnterField("TerrainTileScale", bUseTerrainSplat))
+	{
+		TileScaleSlot.GetValue() << TerrainTileScale;
 	}
 
 	// ── 파라미터 ──

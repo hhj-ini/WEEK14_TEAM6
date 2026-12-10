@@ -24,6 +24,8 @@ class UBillboardComponent;
 class APawn;
 class APlayerController;
 class FPhysScene;
+class UNavigationSystemV1;
+class APlayerStart;
 
 struct FViewContext;
 
@@ -45,7 +47,7 @@ public:
 	/*UPrimitiveComponent* SpawnPrimitive(FClass* Class);*/
 	AActor* DuplicateActor(AActor* Source);
 	AActor* SpawnActor(UClass* Class, FName InName = NAME_None, const FTransform* Transform = nullptr);
-	
+
 	static bool AreAABBsOverlapping(const FBox& A, const FBox& B)
 	{
 		return
@@ -53,7 +55,7 @@ public:
 			A.Min.Y <= B.Max.Y && A.Max.Y >= B.Min.Y &&
 			A.Min.Z <= B.Max.Z && A.Max.Z >= B.Min.Z;
 	}
-	
+
 	template <class T>
 	T* SpawnActor(FName InName = NAME_None, const FTransform* Transform = nullptr)
 	{
@@ -136,6 +138,15 @@ public:
 	const TArray<FVector>& GetViewLocationsRenderedLastFrame() const { return ViewLocationsRenderedLastFrame; }
 
 	FPhysScene* GetPhysicsScene() const { return PhysicsScene.get(); }
+	UNavigationSystemV1* GetNavigationSystem() const { return NavigationSystem; }
+	void ClearNavigationSystem(UNavigationSystemV1* InNavSys);
+
+	APlayerStart* FindPlayerStart(const FString& Tag) const;
+
+	void SetPendingPlayerStartTag(const FString& Tag)
+	{
+		PendingPlayerStartTag = Tag;
+	}
 
 private:
 
@@ -191,4 +202,8 @@ private:
 	static constexpr float MaxTimeDilation = 20.0f;
 
 	TUniquePtr<FPhysScene> PhysicsScene;
+
+	UNavigationSystemV1* NavigationSystem = nullptr;
+
+	FString PendingPlayerStartTag;
 };

@@ -22,6 +22,8 @@ public:
 	void EnsureDefaultMesh();
 
 	virtual void BeginPlay() override;
+	// BeginPlay에서 만든 애님 인스턴스를 지운다
+	virtual void EndPlay() override;
 	virtual void Tick(float DeltaTime) override;
 	// 플레이어 입력은 여기서 가로챈다. 액션(구르기·슬라이드·공격) 중에는 이동으로 넘기지 않고 방향만 기억한다
 	virtual void AddMovementInput(const FVector& WorldDirection, float ScaleValue = 1.0f) override;
@@ -37,6 +39,10 @@ public:
 	float GetGroundSpeed() const { return GetHorizontalSpeedCm(); }
 	// WASD 같은 이동 입력이 들어와 있나 (액션 중에 막힌 입력도 포함)
 	bool HasMovementInput() const;
+
+	// 이동 속도 배율. 걷기·달리기·공중·구르기 속도 상한과 지상 가속·감속에 곱한다 (점프 높이는 그대로)
+	UPROPERTY(EditAnywhere)
+	float SpeedMultiplier = 10.0f;
 
 	// 지상 가속 / 손을 뗐을 때 감속 (cm/s²). 클수록 출발·정지가 즉각적이다
 	UPROPERTY(EditAnywhere)

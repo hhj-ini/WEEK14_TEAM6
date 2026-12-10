@@ -52,10 +52,29 @@ cbuffer MaterialParams : register(b2)
     float4 SurfaceParams; // x: 노멀맵 Y 반전, y: Masked 알파 클립 임계값 (< 0이면 비활성), z: 컬러 텍스처 사용, w: 노멀맵 인코딩
     float4 UVTransform; // xy: 이동량, zw: 배율
     float4 SpecularColorShininess; // rgb: 정반사 색상, w: 광택 지수
+    float4 TerrainParams; // x: 지형 레이어 타일 배율 (1 m당 반복 횟수), yzw: 예비
 };
 
 Texture2D ColorTexture : register(t0);
 Texture2D NormalTexture : register(t1);
+
+#if VF_LANDSCAPE
+Texture2D TerrainLayer2 : register(t2);   // Layer B
+Texture2D TerrainLayer3 : register(t3);   // Layer A, Layer R,G는 Color,NormalTexture 그대로 사용
+Texture2D TerrainNormal0 : register(t4);   // NormalTexture 슬롯
+Texture2D TerrainNormal1 : register(t5);   // 
+Texture2D TerrainNormal2 : register(t6);   // 
+Texture2D TerrainNormal3 : register(t7);   // 
+
+Texture2D Sp2TerrainLayer0 : register(t20);   // SplatMap2의 ColorTexture 슬롯
+Texture2D Sp2TerrainLayer1 : register(t21);   // 
+Texture2D Sp2TerrainLayer2 : register(t22);   // 
+Texture2D Sp2TerrainLayer3 : register(t23);   // 
+Texture2D Sp2TerrainNormal0 : register(t24);  // SplatMap2의 NormalTexture 슬롯
+Texture2D Sp2TerrainNormal1 : register(t25);  // 
+Texture2D Sp2TerrainNormal2 : register(t26);  // 
+Texture2D Sp2TerrainNormal3 : register(t27);  // 
+#endif
 
 SamplerState ColorSampler : register(s0);
 
@@ -73,6 +92,9 @@ struct VS_OUT
 #elif !VIEW_MODE_WORLD_NORMAL
     float3 WorldPosition : TEXCOORD1;
     float ViewDepth : TEXCOORD2;
+#elif VF_LANDSCAPE
+    // World Normal 보기에서도 지형 노멀 블렌딩은 TileUV(월드 XY)가 필요하다
+    float3 WorldPosition : TEXCOORD1;
 #endif
     float BoneWeight : TEXCOORD6;
 };
@@ -104,6 +126,38 @@ float3 DecodeMapNormal(float3 Sample, float Encoding)
     return Sample * 2.0f - 1.0f;
 }
 
+#if VF_LANDSCAPE
+void LandscapeWeights(float2 SplatUV, out float4 w0, out float4 w1)
+{
+    w0 = LandscapeSplatmap.Sample(LandscapeSplatSampler, SplatUV);     // SplatMap1의 RGBA 값 Sampling
+    w1 = LandscapeSplatmap2.Sample(LandscapeSplatSampler, SplatUV);    // SplatMap2의 RGBA 값 Sampling
+    const float Sum = dot(w0, 1.0f) + dot(w1, 1.0f);
+    // SplatMap이 없으면(null SRV = 0) 가중치가 전부 0이라 색이 검고 노멀이 normalize(0) = NaN이 된다 → 첫 레이어로
+    if (Sum < 1e-4f)
+    {
+        w0 = float4(1.0f, 0.0f, 0.0f, 0.0f);
+        w1 = 0.0f;
+        return;
+    }
+    w0 /= Sum;
+    w1 /= Sum;
+}
+
+float2 LandscapeTileUV(float3 WorldPos) //  WorldPos 기준으로 Tile에서의 UV 위치 계산
+{
+    // cm → m 로 바꾼 뒤 머티리얼의 Terrain Tile Scale(1 m당 반복 횟수)을 곱한다. 1.0 = 1 m마다 한 장
+    return WorldPos.xy * TerrainParams.x;
+}
+
+float3 DecodeLayerNormal(Texture2D Tex, float2 TileUV)
+{
+    float3 raw = Tex.Sample(ColorSampler, TileUV).xyz;  // Normal Texture에서 값 읽어옴
+    if (raw.b < 0.01f) return float3(0.0f, 0.0f, 1.0f); // 빈 슬롯(null SRV = 0) → 평평한 노멀
+    return raw * 2.0f - 1.0f;
+}
+#endif
+
+
 // 조명과 World Normal 보기가 같은 노멀맵 해석 및 TBN 변환을 사용한다.
 float3 GetShadingNormal(VS_OUT Input)
 {
@@ -111,6 +165,30 @@ float3 GetShadingNormal(VS_OUT Input)
     float3 N = LengthSquared > 1.0e-8f
         ? Input.WorldNormal * rsqrt(LengthSquared)
         : float3(0.0f, 0.0f, 1.0f);
+#if VF_LANDSCAPE
+    float4 w0, w1;
+    LandscapeWeights(Input.UV, w0, w1);
+    float2 uv  = LandscapeTileUV(Input.WorldPosition);
+
+    float3 SplatNormal = DecodeLayerNormal(TerrainNormal0, uv) * w0.r
+      + DecodeLayerNormal(TerrainNormal1, uv) * w0.g
+      + DecodeLayerNormal(TerrainNormal2, uv) * w0.b
+      + DecodeLayerNormal(TerrainNormal3, uv) * w0.a
+      + DecodeLayerNormal(Sp2TerrainNormal0, uv) * w1.r
+      + DecodeLayerNormal(Sp2TerrainNormal1, uv) * w1.g
+      + DecodeLayerNormal(Sp2TerrainNormal2, uv) * w1.b
+      + DecodeLayerNormal(Sp2TerrainNormal3, uv) * w1.a;
+    SplatNormal = normalize(SplatNormal);    
+    
+    float3 T = Input.WorldTangent.xyz - N * dot(N, Input.WorldTangent.xyz);
+    float TangentLengthSquared = dot(T, T);
+    if (TangentLengthSquared > 1.0e-8f)
+    {
+        T *= rsqrt(TangentLengthSquared);
+        float3 B = cross(N, T) * Input.WorldTangent.w;
+        N = normalize(T * SplatNormal.x + B * SplatNormal.y + N * SplatNormal.z);
+    }
+#else
     if (SurfaceParams.w > 0.5f)
     {
         float3 MapNormal = DecodeMapNormal(NormalTexture.Sample(ColorSampler, Input.UV).xyz, SurfaceParams.w);
@@ -127,6 +205,7 @@ float3 GetShadingNormal(VS_OUT Input)
                 N = MappedNormal * rsqrt(MappedLengthSquared);
         }
     }
+#endif
     return N;
 }
 
@@ -368,7 +447,7 @@ VS_OUT Uber_VS(FVertexFactoryInput Input)
         const uint Bone = (uint)(ShadowFlags.y - 0.5f);   // 본 번호 + 1로 실은 값을 되돌린다
         Output.BoneWeight = GpuSkinWeightForBone(Input.BlendIndices, Input.BlendWeights, Bone);
 #else
-        Output.BoneWeight = Input.Color.r;
+        Output.BoneWeight = VF.Color.r;
 #endif
     }
     else if (ShadowFlags.y < -0.5f)
@@ -379,8 +458,8 @@ VS_OUT Uber_VS(FVertexFactoryInput Input)
         Output.Color.a = (Paint.SimIndex > 0u) ? 1.0f : 0.0f;
         Output.BoneWeight = Paint.BlendWeight;
 #else
-        Output.Color.a = Input.Color.a;
-        Output.BoneWeight = Input.Color.r;
+        Output.Color.a = VF.Color.a;
+        Output.BoneWeight = VF.Color.r;
 #endif
     }
     Output.UV = VF.UV * UVTransform.zw + UVTransform.xy;
@@ -396,6 +475,8 @@ VS_OUT Uber_VS(FVertexFactoryInput Input)
 #elif !VIEW_MODE_WORLD_NORMAL
     Output.WorldPosition = WorldPosition.xyz;
     Output.ViewDepth = ViewPosition.x;
+#elif VF_LANDSCAPE
+    Output.WorldPosition = WorldPosition.xyz;
 #endif
     return Output;
 }
@@ -463,8 +544,36 @@ FUberOutput Uber_PS(VS_OUT Input, bool bIsFrontFace : SV_IsFrontFace)
         Output.LitColor = float4(PaintColor * LightingFactor, 1.0f);
         Output.NormalRoughness = float4(ShadingNormal, 0.8f);
         return Output;
+        
+
     }
     float4 SurfaceColor;
+#if VF_LANDSCAPE
+     float4 w0, w1;
+     LandscapeWeights(Input.UV, w0, w1);
+     float2 TileUV  = LandscapeTileUV(Input.WorldPosition);
+     float4 c0 = ColorTexture.Sample(ColorSampler, TileUV);
+     float4 c1 = NormalTexture.Sample(ColorSampler, TileUV);
+     float4 c2 = TerrainLayer2.Sample(ColorSampler, TileUV);
+     float4 c3 = TerrainLayer3.Sample(ColorSampler, TileUV);
+     float4 c4 = Sp2TerrainLayer0.Sample(ColorSampler, TileUV);
+     float4 c5 = Sp2TerrainLayer1.Sample(ColorSampler, TileUV);
+     float4 c6 = Sp2TerrainLayer2.Sample(ColorSampler, TileUV);
+     float4 c7 = Sp2TerrainLayer3.Sample(ColorSampler, TileUV);
+
+     c0 = float4(pow(max(c0.rgb, 0.0f), 2.2f), c0.a);
+     c1 = float4(pow(max(c1.rgb, 0.0f), 2.2f), c1.a);
+     c2 = float4(pow(max(c2.rgb, 0.0f), 2.2f), c2.a);
+     c3 = float4(pow(max(c3.rgb, 0.0f), 2.2f), c3.a);
+     c4 = float4(pow(max(c4.rgb, 0.0f), 2.2f), c4.a);
+     c5 = float4(pow(max(c5.rgb, 0.0f), 2.2f), c5.a);
+     c6 = float4(pow(max(c6.rgb, 0.0f), 2.2f), c6.a);
+     c7 = float4(pow(max(c7.rgb, 0.0f), 2.2f), c7.a);
+     SurfaceColor = float4(c0.rgb*w0.r + c1.rgb*w0.g + c2.rgb*w0.b + c3.rgb*w0.a
+                         + c4.rgb*w1.r + c5.rgb*w1.g + c6.rgb*w1.b + c7.rgb*w1.a, 1);
+     // 레이어 텍스처가 하나도 없으면(전부 0) 머티리얼 BaseColor만으로 보이게 흰색을 쓴다
+     if (dot(SurfaceColor.rgb, 1.0f) < 1e-5f) SurfaceColor = float4(1.0f, 1.0f, 1.0f, 1.0f);
+#else
     if (SurfaceParams.z > 0.5f)
     {
         float4 TextureColor = ColorTexture.Sample(ColorSampler, Input.UV);
@@ -478,6 +587,7 @@ FUberOutput Uber_PS(VS_OUT Input, bool bIsFrontFace : SV_IsFrontFace)
     {
         SurfaceColor = (ShadowFlags.y < -0.5f) ? float4(Input.Color.rgb, 1.0f) : Input.Color;
     }
+#endif
     const float FinalAlpha = SurfaceColor.a * BaseColor.a;
     if (SurfaceParams.y >= 0.0f)
     {

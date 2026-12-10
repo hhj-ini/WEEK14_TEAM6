@@ -27,6 +27,8 @@ public:
 	TDelegate<> OnUndo;
 	TDelegate<> OnRedo;
 	TDelegate<EFbxImportMode> OnImportFbx;
+	TDelegate<> OnBuildNavigation;
+	TDelegate<> OnTestRandomNavPath;
 	TDelegate<> OnPackageGame;
 	TDelegate<const FString&> OnLevelLoaded;
 

@@ -36,6 +36,7 @@
 #include "Render/RenderCommand.h"
 #include "Editor/Outliner/OutlinerPanel.h"
 #include "Editor/KurisuEd/EditorFileUtils.h"
+#include "Engine/LevelResourceStats.h"
 #include "Editor/Viewports/EditorViewportClient.h"
 #include "UObject/UObjectIterator.h"
 
@@ -53,6 +54,8 @@
 #include "Core/Misc/Paths.h"
 #include "Editor/EditorUI/EditorTitleBar.h"
 #include <imgui_internal.h>
+
+#include "GameFramework/PlayerController.h"
 
 // UEditorEngine의 PIE(Play In Editor) 부분. UE도 같은 클래스의 PIE 함수들을 PlayLevel.cpp에 둔다.
 // 세션 시작과 종료, PIE 입력과 마우스 캡처, 별도 PIE 창을 다룬다.
@@ -134,6 +137,21 @@ void UEditorEngine::TickPIEInput(float DeltaTime)
 	const HWND InputWindow = IsPIEInWindow() ? PIEWindow->GetHandle() : MainWindow->GetHandle();
 	const bool bInputWindowForeground = ::GetForegroundWindow() == InputWindow;
 
+	// 커서 모드: 게임이 커서를 원하면(APlayerController::bShowMouseCursor) 마우스를 잡지 않는다
+	{
+		UWorld* GameWorld = GameViewport.GetWorld();
+		APlayerController* PC = GameWorld ? GameWorld->GetPlayerController() : nullptr;
+		const bool bWantsCursor = PC && PC->bShowMouseCursor;
+		if (bWantsCursor != bPIECursorMode)
+		{
+			bPIECursorMode = bWantsCursor;
+			if (bPIECursorMode)
+				EndPIEMouseCapture();             // 커서를 보이고 가두기를 푼다
+			else
+				bPendingPIEMouseCapture = true;   // 커서 모드를 끄면 클릭 없이 바로 다시 잡는다
+		}
+	}
+
 	// 마우스 캡처: 캡처 중에는 커서가 PIE 영역 밖으로 못 나가므로 hover 판정 없이 입력을 유지한다.
 	if (bGameMouseCaptured)
 	{
@@ -142,7 +160,7 @@ void UEditorEngine::TickPIEInput(float DeltaTime)
 			EndPIEMouseCapture();
 	}
 	bool bCaptureStartedThisFrame = false;
-	if (!bGameMouseCaptured && !bIsSimulatingInEditor && bInputWindowForeground)
+	if (!bGameMouseCaptured && !bIsSimulatingInEditor && !bPIECursorMode && bInputWindowForeground)
 	{
 		// 별도 PIE 창은 창이 포그라운드면 클릭 위치가 곧 PIE 영역이다
 		const bool bClickOnPIE = bClickPressed && (IsPIEInWindow() ||
@@ -180,7 +198,7 @@ void UEditorEngine::TickPIEInput(float DeltaTime)
 	}
 	// SIE에서는 게임에 입력을 넘기지 않는다. 카메라 이동과 선택은 에디터 뷰포트가 처리한다.
 	// 캡처 전(Shift+F1로 풀었거나 아직 클릭 전)에도 F8/Esc만 받고 게임 입력은 막는다 (UE와 동일)
-	if (bIsSimulatingInEditor || !bGameMouseCaptured)
+	if (bIsSimulatingInEditor || (!bGameMouseCaptured && !bPIECursorMode))
 	{
 		GameViewport.LostFocus();
 		return;
@@ -203,10 +221,11 @@ void UEditorEngine::TickPIEInput(float DeltaTime)
 			static_cast<int32>(V * GameViewport.GetHeight()));
 	}
 
-	constexpr EMouseButton MouseButtons[] = { EMouseButton::Left, EMouseButton::Right };
+	constexpr EMouseButton MouseButtons[] = { EMouseButton::Left, EMouseButton::Right, EMouseButton::Middle };
 	for (EMouseButton Button : MouseButtons)
 	{
-		const int32 Key = Button == EMouseButton::Left ? static_cast<int32>(EKeyCode::LButton) : static_cast<int32>(EKeyCode::RButton);
+		const int32 Key = Button == EMouseButton::Left ? static_cast<int32>(EKeyCode::LButton)
+			: Button == EMouseButton::Right ? static_cast<int32>(EKeyCode::RButton) : static_cast<int32>(EKeyCode::MButton);
 		if (FInputSystem::IsMousePressed(Button) && !bCaptureStartedThisFrame)
 			GameViewport.InputKey(nullptr, Key, true);
 		if (FInputSystem::IsMouseReleased(Button))
@@ -314,6 +333,8 @@ void UEditorEngine::StartQueuedPlaySessionRequest()
 
 void UEditorEngine::StartPlayInEditorSession(bool bSimulate)
 {
+	// stat level 방문 기록은 PIE 세션마다 새로 센다
+	LevelResourceStats::ResetVisits();
 	// 에디터와 게임이 동시에 커서를 고정하거나 NoMouse를 서로 해제하지 않게 한다.
 	EndViewportNavCapture();
 	LeftPressViewIndex = -1;
@@ -403,6 +424,7 @@ void UEditorEngine::EndPlayMap()
 	if (!PlayWorld)
 		return;
 	EndPIEMouseCapture();
+	bPIECursorMode = false;
 	bIsPaused = false;
 	bStepRequested = false;
 	bIsSimulatingInEditor = false;
@@ -411,6 +433,10 @@ void UEditorEngine::EndPlayMap()
 	if (ViewportsPanel)
 		ViewportsPanel->ClearGameViewportClient();
 	DestroyWorldContext(PlayWorld);
+	if (LevelResourceStats::CheckOrphanComponents("AfterEndPlayMap") > 0)
+	{
+		__debugbreak();   // 디버거가 여기서 멈춤. Output의 [Orphan:...] 로그로 클래스 확인
+	}
 	PlayWorld = nullptr;
 	PIEViewIndex = InvalidViewIndex;
 	PIEStartEditorViewIndex = InvalidViewIndex;

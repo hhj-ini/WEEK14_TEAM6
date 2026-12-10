@@ -33,7 +33,9 @@ SHOWFLAG(LensFlares,      false, false, PostProcess, "Lighting",   "Lens Flares"
 SHOWFLAG(CascadeBounds,   false, false, Developer, "Cascade",      "Cascade Bounds")
 SHOWFLAG(ObjectUUID,      false, false, Developer, "Pivot",        "Object UUID")
 SHOWFLAG(RootBone,        false, false, Developer, "SkeletalMesh", "Root Bone")
+SHOWFLAG(TerrainPick,     false, true,  Developer,  "Bounds",      "Terrain Pick")
 SHOWFLAG(VisualizeDepthOfField, false, false, Developer, "Camera", "Visualize Depth of Field")
+SHOWFLAG(Navigation, false, true, Common, "Bounds", "Navigation")
 
 // ---------- Render: Show 메뉴 대신 Render 메뉴가 바꾼다 ----------
 SHOWFLAG(AntiAliasing,          false, false, Render, nullptr, "Anti-Aliasing (FXAA)")
@@ -46,3 +48,4 @@ SHOWFLAG(VisualizeSceneDepth,   false, false, Hidden, nullptr, "Visualize Scene 
 SHOWFLAG(VisualizeCascades,     false, false, Hidden, nullptr, "Visualize Shadow Cascades")
 SHOWFLAG(VisualizeWorldNormal,  false, false, Hidden, nullptr, "Visualize World Normal")
 SHOWFLAG(VisualizeLightCulling, false, false, Hidden, nullptr, "Visualize Light Culling")
+SHOWFLAG(VisualizeLandscapeLOD, false, false, Hidden, nullptr, "Visualize Landscape LOD")

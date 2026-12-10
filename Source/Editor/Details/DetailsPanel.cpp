@@ -1935,7 +1935,7 @@ namespace
 
 		UMaterial* Source = Effective ? Effective : UAssetManager::GetAssetByPath<UMaterial>("DefaultMaterial");
 
-		Override = UMaterial::CreateInstance(Source);
+		Override = UMaterial::CreateInstance(Source, MeshComponent);   // 컴포넌트가 주인. 바뀌거나 지워질 때 함께 지운다
 		MeshComponent->SetMaterial(Slot, Override);
 
 		return Override;
@@ -1978,7 +1978,10 @@ namespace
 		}
 		else
 		{
+			// 텍스처 칸이 둘 이상인 객체(예: 랜드스케이프 Heightmap·NormalMap)에서 "Empty" ID가 겹치지 않게 Label로 구분한다
+			ImGui::PushID(Label);
 			ImGui::Button("Empty", { ThumbnailSize, ThumbnailSize });
+			ImGui::PopID();
 		}
 
 		if (ImGui::BeginDragDropTarget())
@@ -2158,8 +2161,23 @@ namespace
 				ImGui::Indent();
 				if (BeginPropertyGridTable("MaterialProperties"))
 				{
-					DrawMaterialTextureSlot(MeshComponent, Slot, 0, "Texture", Effective, Override);
-					DrawMaterialTextureSlot(MeshComponent, Slot, 1, "Normal Map", Effective, Override);
+					if (Effective && Effective->bUseTerrainSplat)
+					{
+						// Terrain Splat 머티리얼: SplatMap은 ALandscapeActor::SplatMap(t18)에서 받는다. 0~3번 = 레이어 albedo, 4~7번 = 레이어 normal
+						DrawMaterialTextureSlot(MeshComponent, Slot, 0, "Layer R", Effective, Override);
+						DrawMaterialTextureSlot(MeshComponent, Slot, 1, "Layer G", Effective, Override);
+						DrawMaterialTextureSlot(MeshComponent, Slot, 2, "Layer B", Effective, Override);
+						DrawMaterialTextureSlot(MeshComponent, Slot, 3, "Layer A", Effective, Override);
+						DrawMaterialTextureSlot(MeshComponent, Slot, 4, "Normal R", Effective, Override);
+						DrawMaterialTextureSlot(MeshComponent, Slot, 5, "Normal G", Effective, Override);
+						DrawMaterialTextureSlot(MeshComponent, Slot, 6, "Normal B", Effective, Override);
+						DrawMaterialTextureSlot(MeshComponent, Slot, 7, "Normal A", Effective, Override);
+					}
+					else
+					{
+						DrawMaterialTextureSlot(MeshComponent, Slot, 0, "Texture", Effective, Override);
+						DrawMaterialTextureSlot(MeshComponent, Slot, 1, "Normal Map", Effective, Override);
+					}
 
 					ImGui::TableNextRow();
 
@@ -2444,7 +2462,8 @@ namespace
 			}
 			bool bChanged = false;
 			const int64 Current = EnumProperty->GetValue(ValuePtr);
-			const FString Preview = EnumInfo->ToName(Current);
+			// UMETA(DisplayName)이 있으면 그 글자를 보여 준다 (저장은 이름으로)
+			const FString Preview = EnumInfo->ToDisplayName(Current);
 			if (ImGui::BeginCombo(Label, Preview.c_str()))
 			{
 				for (const FEnumEntry& Entry : EnumInfo->Entries)
@@ -2454,7 +2473,7 @@ namespace
 						continue;
 					}
 					const bool bSelected = Entry.Value == Current;
-					if (ImGui::Selectable(Entry.Name.c_str(), bSelected) && !bSelected)
+					if (ImGui::Selectable(Entry.GetDisplayName().c_str(), bSelected) && !bSelected)
 					{
 						EnumProperty->SetValue(ValuePtr, Entry.Value);
 						bChanged = true;
@@ -2616,7 +2635,7 @@ namespace
 	{
 		void* ValuePtr = Property.ContainerPtrToValuePtr(Container);
 		const FString Label = "##" + Property.Name;
-		const char* DisplayName = Property.Name.c_str();
+		const char* DisplayName = Property.GetDisplayName().c_str();   // meta=(DisplayName)이 없으면 멤버 이름
 
 		if (GPropertyGridDepth > 0)
 		{
@@ -2690,7 +2709,53 @@ namespace
 		return true;
 	}
 
-	// 클래스 계층을 따라 올라가며 각 단계의 프로퍼티를 표시
+	// 디테일 패널 헤더 하나와 그 아래 프로퍼티들 (UE: 카테고리 하나)
+	struct FPropertyGroup
+	{
+		FString Header;
+		TArray<const FProperty*> Properties;
+	};
+
+	// 클래스 계층(기반 클래스부터)의 노출 프로퍼티를 헤더별로 묶는다.
+	// 1. Category가 있으면 그 이름 헤더 (UE처럼 클래스가 달라도 같은 Category는 한 헤더)
+	// 2. 없으면 예전처럼 클래스 이름 헤더
+	// 헤더 순서는 처음 나온 순서다
+	TArray<FPropertyGroup> BuildPropertyGroups(const TArray<UClass*>& ClassesBaseFirst)
+	{
+		TArray<FPropertyGroup> Groups;
+		for (UClass* Class : ClassesBaseFirst)
+		{
+			for (const FProperty* Property : Class->GetProperties())
+			{
+				if (!Property->HasAnyFlags(CPF_Edit))
+				{
+					continue;
+				}
+
+				const FString& Header = Property->Category.empty() ? Class->Name : Property->Category;
+				int32 GroupIndex = -1;
+				for (int32 Index = 0; Index < Groups.Num(); ++Index)
+				{
+					if (Groups[Index].Header == Header)
+					{
+						GroupIndex = Index;
+						break;
+					}
+				}
+				if (GroupIndex < 0)
+				{
+					FPropertyGroup NewGroup;
+					NewGroup.Header = Header;
+					Groups.Add(NewGroup);
+					GroupIndex = Groups.Num() - 1;
+				}
+				Groups[GroupIndex].Properties.Add(Property);
+			}
+		}
+		return Groups;
+	}
+
+	// 클래스 계층을 따라 올라가며 프로퍼티를 표시. 헤더는 Category(없으면 클래스 이름)별로 나눈다
 	bool DrawProperties(UObject* Object, ImFont* CustomFont)
 	{
 		if (!Object)
@@ -2707,37 +2772,22 @@ namespace
 		}
 
 		// 기반 클래스부터 표시
+		TArray<UClass*> ClassesBaseFirst;
 		for (auto It = ClassChain.rbegin(); It != ClassChain.rend(); ++It)
 		{
-			UClass* Class = *It;
+			ClassesBaseFirst.Add(*It);
+		}
 
-			// 노출할 프로퍼티가 하나도 없으면 헤더도 그리지 않는다
-			bool bHasVisibleProperty = false;
-			for (const FProperty* Property : Class->GetProperties())
-			{
-				if (Property->HasAnyFlags(CPF_Edit))
-				{
-					bHasVisibleProperty = true;
-					break;
-				}
-			}
-			if (!bHasVisibleProperty)
-			{
-				continue;
-			}
-
-			ImGui::PushID(Class->Name.c_str());
-			if (ImGui::CollapsingHeader(Class->Name.c_str(), ImGuiTreeNodeFlags_DefaultOpen))
+		// 노출할 프로퍼티가 없는 헤더는 애초에 만들어지지 않는다
+		for (const FPropertyGroup& Group : BuildPropertyGroups(ClassesBaseFirst))
+		{
+			ImGui::PushID(Group.Header.c_str());
+			if (ImGui::CollapsingHeader(Group.Header.c_str(), ImGuiTreeNodeFlags_DefaultOpen))
 			{
 				if (BeginPropertyGridTable("CategoryProperties"))
 				{
-					for (const FProperty* Property : Class->GetProperties())
+					for (const FProperty* Property : Group.Properties)
 					{
-						if (!Property->HasAnyFlags(CPF_Edit))
-						{
-							continue;
-						}
-
 						const bool bReadOnly = Property->HasAnyFlags(CPF_EditConst);
 						if (bReadOnly) ImGui::BeginDisabled();
 						bChanged |= DrawProperty(Object, *Property, CustomFont);
@@ -3150,14 +3200,14 @@ namespace
 				}
 			}
 			bool bChanged = false;
-			const FString Preview = bMixed ? "Multiple Values" : EnumInfo->ToName(First);
+			const FString Preview = bMixed ? "Multiple Values" : EnumInfo->ToDisplayName(First);
 			if (ImGui::BeginCombo(Label, Preview.c_str()))
 			{
 				for (const FEnumEntry& Entry : EnumInfo->Entries)
 				{
 					if (Entry.bHidden) continue;
 					const bool bSelected = !bMixed && Entry.Value == First;
-					if (ImGui::Selectable(Entry.Name.c_str(), bSelected) && (bMixed || !bSelected))
+					if (ImGui::Selectable(Entry.GetDisplayName().c_str(), bSelected) && (bMixed || !bSelected))
 					{
 						for (void* Ptr : ValuePtrs)
 						{
@@ -3628,7 +3678,7 @@ namespace
 		}
 
 		const FString Label = "##" + Property.Name;
-		const char* DisplayName = Property.Name.c_str();
+		const char* DisplayName = Property.GetDisplayName().c_str();   // meta=(DisplayName)이 없으면 멤버 이름
 		const bool bUsesFullWidthController = Property.IsA<FVectorProperty>() || Property.IsA<FRotatorProperty>();
 
 		if (GPropertyGridDepth > 0)
@@ -3701,21 +3751,11 @@ namespace
 		}
 
 		const TArray<UClass*> CommonChain = GetCommonClassChain(Objects);
-		for (UClass* Class : CommonChain)
+		// 단일 선택과 같은 규칙으로 Category(없으면 클래스 이름)별 헤더를 만든다
+		for (const FPropertyGroup& Group : BuildPropertyGroups(CommonChain))
 		{
-			bool bHasVisibleProperty = false;
-			for (const FProperty* Property : Class->GetProperties())
-			{
-				if (Property->HasAnyFlags(CPF_Edit))
-				{
-					bHasVisibleProperty = true;
-					break;
-				}
-			}
-			if (!bHasVisibleProperty) continue;
-
-			ImGui::PushID(Class->Name.c_str());
-			if (ImGui::CollapsingHeader(Class->Name.c_str(), ImGuiTreeNodeFlags_DefaultOpen))
+			ImGui::PushID(Group.Header.c_str());
+			if (ImGui::CollapsingHeader(Group.Header.c_str(), ImGuiTreeNodeFlags_DefaultOpen))
 			{
 				if (BeginPropertyGridTable("MultiCategoryProperties"))
 				{
@@ -3726,9 +3766,8 @@ namespace
 						Containers.Add(Obj);
 					}
 
-					for (const FProperty* Property : Class->GetProperties())
+					for (const FProperty* Property : Group.Properties)
 					{
-						if (!Property->HasAnyFlags(CPF_Edit)) continue;
 						const bool bReadOnly = Property->HasAnyFlags(CPF_EditConst);
 						if (bReadOnly) ImGui::BeginDisabled();
 						if (DrawMultiPropertyRow(Objects, Containers, *Property, CustomFont))
@@ -3894,8 +3933,24 @@ namespace
 							});
 						ImGui::PopID();
 					};
-					DrawTexRow(0, "Texture");
-					DrawTexRow(1, "Normal Map");
+					UMaterial* FirstSlotMat = MeshComps[0]->GetMaterial(Slot);
+					if (FirstSlotMat && FirstSlotMat->bUseTerrainSplat)
+					{
+						// Terrain Splat 머티리얼: SplatMap은 ALandscapeActor::SplatMap(t18)에서 받는다. 0~3번 = 레이어 albedo, 4~7번 = 레이어 normal
+						DrawTexRow(0, "Layer R");
+						DrawTexRow(1, "Layer G");
+						DrawTexRow(2, "Layer B");
+						DrawTexRow(3, "Layer A");
+						DrawTexRow(4, "Normal R");
+						DrawTexRow(5, "Normal G");
+						DrawTexRow(6, "Normal B");
+						DrawTexRow(7, "Normal A");
+					}
+					else
+					{
+						DrawTexRow(0, "Texture");
+						DrawTexRow(1, "Normal Map");
+					}
 
 					UMaterial* FirstEff = MeshComps[0]->GetMaterial(Slot);
 					const FVector4 FirstColor = FirstEff ? FirstEff->BaseColor : FVector4(1, 1, 1, 1);

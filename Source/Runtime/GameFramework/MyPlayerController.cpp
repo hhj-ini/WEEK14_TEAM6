@@ -2,9 +2,18 @@
 #include "GameFramework/MyPlayerController.h"
 #include "GameFramework/Actor/MyCharacter.h"
 #include "GameFramework/Actor/KurisuCharacter.h"
+#include "GameFramework/SpringArmComponent.h"
 #include "Camera/PlayerCameraManager.h"
 #include "Camera/CameraModifier_Photo.h"
 #include "UI/ViewfinderWidget.h"
+#include "Render/LineBatcher.h"
+#include "Engine/World.h"
+#include "Engine/GameplayStatics.h"
+#include "Components/PathFollowingComponent.h"
+#include "Components/PawnMovementComponent.h"
+#include "NavigationSystem/NavigationSystem.h"
+#include <cmath>
+
 
 namespace
 {
@@ -12,11 +21,55 @@ namespace
 	constexpr float WheelNotch = 120.0f;      // WM_MOUSEWHEEL 한 칸
 }
 
+AMyPlayerController::AMyPlayerController()
+{
+	PathFollowingComponent = CreateDefaultSubobject<UPathFollowingComponent>("PathFollowingComponent");
+}
+
+bool AMyPlayerController::MoveToLocation(const FVector& GoalLocation, float AcceptanceRadius)
+{
+	if (!PathFollowingComponent)
+	{
+		return false;
+	}
+
+	APawn* Pawn = GetPawn();
+	UWorld* World = GetWorld();
+	UNavigationSystemV1* NavSys = World ? World->GetNavigationSystem() : nullptr;
+	if (!Pawn || !NavSys)
+	{
+		return false;
+	}
+
+	UPawnMovementComponent* MoveComp = Pawn->GetMovementComponent();
+	const FVector StartLocation = MoveComp ? MoveComp->GetActorFeetLocation() : Pawn->GetActorLocation();
+
+	FAIMoveRequest MoveRequest(GoalLocation);
+	MoveRequest.SetAcceptanceRadius(AcceptanceRadius);
+
+	const FPathFindingResult Result = NavSys->FindPathToLocationSynchronously(
+		StartLocation,
+		GoalLocation,
+		MoveRequest.IsPathfindingAllowingPartial());
+
+	if (!Result.IsSuccessful() || !Result.Path)
+	{
+		KRS_LOG(Warning, "[Navigation] Click-to-move pathfinding failed.");
+		return false;
+	}
+
+	return PathFollowingComponent->RequestMove(MoveRequest, Result.Path).IsValid();
+}
+
 void AMyPlayerController::Tick(float DeltaTime)
 {
 	Super::Tick(DeltaTime);
 
-	if (!IsPhotoModeActive()) return;
+	if (!IsPhotoModeActive())
+	{
+		UpdateCursorModeCamera(DeltaTime);
+		return;
+	}
 	const float Zoom = static_cast<float>(IsKeyDown(static_cast<int32>(EKeyCode::X))) -
 		static_cast<float>(IsKeyDown(static_cast<int32>(EKeyCode::Z)));
 	if (Zoom != 0.0f)
@@ -28,6 +81,28 @@ void AMyPlayerController::ProcessPlayerInput(float DeltaTime)
 	UCameraModifier_Photo* Photo = GetPhotoModifier(false);
 	if (!Photo || !Photo->IsPhotoModeActive())
 	{
+		// 커서(Tab) 모드는 클릭으로만 움직인다. WASD는 무시하고 클릭 이동도 끊지 않는다
+		bIgnoreMoveInput = bShowMouseCursor;
+
+		if (!bShowMouseCursor && PathFollowingComponent && PathFollowingComponent->GetStatus() == EPathFollowingStatus::Moving)
+		{
+			const bool bManualMoveInput =
+				IsKeyDown(static_cast<int32>(EKeyCode::W)) ||
+				IsKeyDown(static_cast<int32>(EKeyCode::S)) ||
+				IsKeyDown(static_cast<int32>(EKeyCode::A)) ||
+				IsKeyDown(static_cast<int32>(EKeyCode::D));
+			if (bManualMoveInput)
+			{
+				PathFollowingComponent->AbortMove(EPathFollowingResult::Aborted, FAIRequestID::CurrentRequest, false);
+			}
+		}
+
+		// 커서 모드에서는 마우스 이동이 커서 이동이라 시점이 고정된다. 휠 버튼을 누른 채 끌면 캐릭터 주위를 돈다
+		if (bShowMouseCursor && IsKeyDown(static_cast<int32>(EKeyCode::MButton)))
+		{
+			ControlRotation.Yaw += MouseAxisX * LookSensitivity;
+		}
+
 		Super::ProcessPlayerInput(DeltaTime);
 		return;
 	}
@@ -48,8 +123,59 @@ void AMyPlayerController::InputAxis(EGameInputAxis Axis, float Delta)
 {
 	Super::InputAxis(Axis, Delta);
 
-	if (Axis == EGameInputAxis::MouseWheel && Delta != 0.0f && IsPhotoModeActive())
+	if (Axis != EGameInputAxis::MouseWheel || Delta == 0.0f) return;
+
+	if (IsPhotoModeActive())
+	{
 		GetPhotoModifier(false)->AdjustFocus(Delta / WheelNotch);
+	}
+	else if (bShowMouseCursor)
+	{
+		// 휠 위로 = 가까이
+		TopDownArmLength = FMath::Clamp(TopDownArmLength - (Delta / WheelNotch) * TopDownZoomPerNotch,
+			TopDownMinArmLength, TopDownMaxArmLength);
+	}
+}
+
+void AMyPlayerController::UpdateCursorModeCamera(float DeltaTime)
+{
+	AMyCharacter* Character = Cast<AMyCharacter>(GetPawn());
+	USpringArmComponent* Arm = Character ? Character->SpringArmComponent : nullptr;
+	if (!Arm) return;
+
+	if (bShowMouseCursor)
+	{
+		if (!bCursorCameraActive)
+		{
+			// 되돌리는 도중에 다시 켰으면 처음 저장한 3인칭 값을 그대로 둔다
+			if (!bRestoringCamera)
+			{
+				SavedArmLength = Arm->TargetArmLength;
+				SavedPitch = ControlRotation.Pitch;
+			}
+			bCursorCameraActive = true;
+			bRestoringCamera = false;
+		}
+		Arm->TargetArmLength = FMath::FInterpTo(Arm->TargetArmLength, TopDownArmLength, DeltaTime, CameraBlendSpeed);
+		ControlRotation.Pitch = FMath::FInterpTo(ControlRotation.Pitch, TopDownPitch, DeltaTime, CameraBlendSpeed);
+		return;
+	}
+
+	if (bCursorCameraActive)
+	{
+		bCursorCameraActive = false;
+		bRestoringCamera = true;
+	}
+	if (!bRestoringCamera) return;
+
+	// 커서 모드를 끄면 들어가기 전의 팔 길이와 Pitch로 부드럽게 돌아간다
+	Arm->TargetArmLength = FMath::FInterpTo(Arm->TargetArmLength, SavedArmLength, DeltaTime, CameraBlendSpeed);
+	ControlRotation.Pitch = FMath::FInterpTo(ControlRotation.Pitch, SavedPitch, DeltaTime, CameraBlendSpeed);
+	if (std::abs(Arm->TargetArmLength - SavedArmLength) < 0.01f && std::abs(ControlRotation.Pitch - SavedPitch) < 0.1f)
+	{
+		Arm->TargetArmLength = SavedArmLength;
+		bRestoringCamera = false;
+	}
 }
 
 UCameraModifier_Photo* AMyPlayerController::GetPhotoModifier(bool bCreate)
@@ -123,6 +249,48 @@ void AMyPlayerController::InputKey(int32 Key, bool bDown)
 
 	if (!bJustPressed) return;
 	if (HandlePhotoKey(Key)) return;
+
+	// Tab: 커서 모드 토글
+	if (Key == static_cast<int32>(EKeyCode::Tab))
+	{
+		bShowMouseCursor = !bShowMouseCursor;
+		KRS_LOG(Info, "[Cursor] {}", bShowMouseCursor ? "On (click to move)" : "Off (mouse look)");
+		return;
+	}
+
+	// F9: 디버그용 레벨 순환 (터레인 -> 터레인 -> 지형 없는 맵)
+	if (Key == static_cast<int32>(EKeyCode::F9))
+	{
+		static const char* DebugLevels[] = { "TestValley", "SlopeHills", "Street" };
+		static int32 DebugLevelIndex = 0;
+		DebugLevelIndex = (DebugLevelIndex + 1) % static_cast<int32>(std::size(DebugLevels));
+		KRS_LOG(Info, "[LevelDebug] OpenLevel -> {}", DebugLevels[DebugLevelIndex]);
+		UGameplayStatics::OpenLevel(GetWorld(), DebugLevels[DebugLevelIndex]);
+		return;
+	}
+
+	// 커서 모드 좌클릭: 커서 아래 지형 피킹 (공격으로 넘기지 않는다)
+	if (Key == static_cast<int32>(EKeyCode::LButton) && bShowMouseCursor)
+	{
+		FGroundHit Hit;
+		// 내 캐릭터 캡슐에 레이가 걸리지 않게 뺀다
+		bHasGroundPick = PickGroundUnderCursor(GetWorld(), Hit, GetPawn());
+		if (!bHasGroundPick)
+		{
+			KRS_LOG(Info, "[Pick] Miss");
+			return;
+		}
+		LastGroundPick = Hit;
+		KRS_LOG(Info, "[Pick] {} Pos ({:.1f}, {:.1f}) Height {:.1f} Normal ({:.2f}, {:.2f}, {:.2f}) Slope {:.1f}deg {}",
+			Hit.Surface == EGroundSurface::Terrain ? "Terrain" : "Mesh",
+			Hit.Location.X, Hit.Location.Y, Hit.Location.Z,
+			Hit.Normal.X, Hit.Normal.Y, Hit.Normal.Z,
+			Hit.SlopeDegrees, Hit.bWalkable ? "Walkable" : "TooSteep");
+
+		OnDestinationPicked.Broadcast(Hit);
+		MoveToLocation(Hit.Location);
+		return;
+	}
 
 	if (Key == static_cast<int32>(EKeyCode::LButton))
 	{

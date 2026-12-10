@@ -16,6 +16,7 @@
 #include "Engine/World.h"
 #include "Engine/Level.h"
 #include "GameFramework/Actor.h"
+#include "NavigationSystem/NavigationSystem.h"
 #include "Asset/AssetManager.h"
 
 FLevelEditorViewportClient* GCurrentLevelEditingViewportClient = nullptr;
@@ -76,6 +77,7 @@ void FLevelEditorViewportClient::Draw(FRenderer* Renderer)
 		EngineShowFlags.VisualizeCascades = IsCascade();
 		EngineShowFlags.VisualizeWorldNormal = IsWorldNormal();
 		EngineShowFlags.VisualizeLightCulling = IsLightCulling();
+		EngineShowFlags.VisualizeLandscapeLOD = IsLandscapeLOD();
 		RenderSettings.SceneDepthRange = MaxRange;
 	}
 
@@ -167,6 +169,8 @@ void FLevelEditorViewportClient::Draw(const FSceneView* View, FScenePassCallback
 				// 이 뷰포트가 보고 있는 월드의 것을 그린다. PIE와 SIE 중에는 PIE 월드다.
 				if (EngineShowFlags.Collision)
 					DrawCollisionShapes(GetWorld(), LineBatcher, SelectedActor);
+				if (EngineShowFlags.Navigation)
+					DrawNavigationDebug(GetWorld(), LineBatcher);
 				DrawSpringArms(GetWorld(), LineBatcher, SelectedActor);
 				if (EngineShowFlags.Particles)
 				{
@@ -175,6 +179,24 @@ void FLevelEditorViewportClient::Draw(const FSceneView* View, FScenePassCallback
 				}
 
 				LineBatcher->OnRender(SceneView.ViewProjectionMatrix);
+
+				if (EngineShowFlags.TerrainPick && bHasTerrainPick)
+				{
+					const float ViewScale = SceneView.bIsPerspective
+						? (LastTerrainPick.Location - SceneView.ViewLocation).Length()
+						: OrthoWidth;
+					const float MarkerSize = ViewScale * 0.02f;
+
+					LineBatcher->BeginFrame();
+					DrawTerrainHitDebug(LineBatcher, LastTerrainPick, MarkerSize);
+					LineBatcher->SetDepthTest(false);
+					LineBatcher->OnRender(SceneView.ViewProjectionMatrix);
+					LineBatcher->SetDepthTest(true);
+				}
+
+				if (EngineShowFlags.Navigation)
+					RenderNavigationDebug(GetWorld(), SceneView.ViewProjectionMatrix);
+
 			};
 	}
 	if (EngineShowFlags.Grid)
